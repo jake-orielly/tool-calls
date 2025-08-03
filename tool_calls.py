@@ -1,8 +1,8 @@
 import os
 from openai import OpenAI
 from dotenv import load_dotenv
-import requests
-from datetime import datetime
+from tools import TOOL_LIST, get_current_time, get_crypto_price
+import json
 
 load_dotenv()
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -15,50 +15,7 @@ client.chat.completions.create(
     stream=False
 )
 
-tools = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_current_time",
-            "description": "Get the current time",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_bitcoin_price",
-            "description": "Get the current price of Bitcoin in USD",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    }
-]
-
 SYSTEM_PROMPT = "You are an assistant."
-
-def get_current_time():
-    return {"current_time": datetime.now().isoformat()}
-
-COIN_GECKO_URL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"
-
-def get_bitcoin_price():
-    try:
-        response = requests.get(COIN_GECKO_URL)
-        data = response.json()
-        price = data['bitcoin']['usd']
-        return {"btc_usd_price": price}
-    except Exception as e:
-        print({"error": str(e)})
-        return {"error": str(e)}
-
 
 if __name__ == "__main__":
     print("Start chatting. Type 'exit' to stop.\n")
@@ -73,7 +30,7 @@ if __name__ == "__main__":
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_input}
             ],
-            tools=tools,
+            tools=TOOL_LIST,
             tool_choice="auto", 
             stream=False
         )
@@ -82,28 +39,38 @@ if __name__ == "__main__":
 
 
         if choice.finish_reason == "tool_calls":
-            tool_call = choice.message.tool_calls[0]
-            function_name = tool_call.function.name
-            if function_name == "get_current_time":
-                result = get_current_time()
-            elif function_name == "get_bitcoin_price":
-                result = get_bitcoin_price()
-            else:
-                result = {"error": "Unknown tool"}
+            tool_calls = choice.message.tool_calls
+            tool_call_results = []
 
+            for call in tool_calls:
+                function_name = call.function.name
+                args = json.loads(call.function.arguments or "{}")
+                
+                if function_name == "get_current_time":
+                    result = get_current_time()
+                elif function_name == "get_crypto_price":
+                    fiat = args.get("fiat")
+                    crypto = args.get("crypto")
+                    attribute = args.get("attribute")
+                    result = get_crypto_price(crypto, fiat, attribute)
+                else:
+                    result = {"error": "Unknown tool"}
+                tool_call_results.append({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": function_name,
+                    "content": str(result)
+                })
+
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_input},
+                {"role": "assistant", "tool_calls": tool_calls}
+            ]
+            messages.extend(tool_call_results)
             followup = client.chat.completions.create(
                     model="gpt-4o",
-                    messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_input},
-                        {"role": "assistant", "tool_calls": [tool_call]},
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "name": "get_current_time",
-                            "content": str(result)
-                        }
-                    ],
+                    messages=messages,
                     stream=True
                 )
 
